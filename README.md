@@ -18,6 +18,7 @@ No GPU required — runs on any machine that can run FFmpeg.
   picks the highest-energy N-second window before editing.
 - **Three modes** — `short` (Shorts/Reels/TikTok), `longform` (keep full length +
   aspect, just tighten and caption), `clean` (dead-air cut only, no captions).
+- **Business logo** (`--logo`) — soft-edged bottom-left watermark plus a full-logo end card.
 - **Zero required dependencies** — pure Python stdlib + subprocess calls to FFmpeg.
   `faster-whisper` is optional and only needed for captions.
 
@@ -49,6 +50,10 @@ python autoedit.py RAW.mp4 --mode short --clip 60   # auto-pick best 60s window 
 python autoedit.py RAW.mp4 --mode clean             # just remove dead air, no captions
 python autoedit.py RAW.mp4 --out my_edit.mp4         # custom output filename
 python autoedit.py RAW.mp4 --no-captions            # force captions off
+python autoedit.py RAW.mp4 --logo logo.png           # bottom-left watermark + full-logo end card
+python autoedit.py RAW.mp4 --logo logo.png --end-seconds 5   # longer end card (0 = none)
+python autoedit.py RAW.mp4 --logo logo.png --end-image card.png  # end on a different picture
+python autoedit.py RAW.mp4 --color "#FF5FA8"         # caption highlight color (name or hex)
 ```
 
 | Mode | Aspect | Dead-air cut | Captions | Best for |
@@ -56,6 +61,55 @@ python autoedit.py RAW.mp4 --no-captions            # force captions off
 | `short` | 9:16, blurred-bg reframe | aggressive (0.45s+ gaps) | yes | TikTok / Reels / Shorts |
 | `longform` | source aspect, full length | gentle (0.9s+ gaps) | yes | polished long-form uploads |
 | `clean` | source aspect, full length | gentle (0.9s+ gaps) | no | fastest tighten pass, no transcription |
+
+## Caption Color
+
+The word being spoken is highlighted. `--color` sets that highlight:
+
+```bash
+python autoedit.py RAW.mp4 --color pink
+python autoedit.py RAW.mp4 --color "#4E6D6B"                  # quote hex values
+python autoedit.py RAW.mp4 --logo logo.png --color gold       # overrides the logo color
+```
+
+It accepts a 6-digit hex value or one of `teal`, `gold`, `red`, `orange`, `yellow`,
+`green`, `blue`, `purple`, `pink`. Without `--color`, the logo's color is used if you pass
+`--logo`, and teal otherwise. A color you choose is used exactly as given, so very dark
+ones may be hard to read. It has no effect when captions are off.
+
+## Business Logo
+
+Pass `--logo` to brand a video. It works in every mode.
+
+```bash
+python autoedit.py RAW.mp4 --logo logo.png                    # watermark + 3s end card
+python autoedit.py RAW.mp4 --logo logo.png --end-seconds 5   # longer end card
+python autoedit.py RAW.mp4 --logo logo.png --end-seconds 0   # watermark only
+```
+
+- **Watermark:** a small copy of the logo stays in the bottom-left corner, below the captions, on a
+  subtle, see-through halo that fades into the video. The halo starts outside the artwork, so none of the
+  logo is faded or cut off.
+- **Caption color:** the highlighted karaoke word takes the logo's most prominent color
+  instead of the default teal. Dark colors are lightened so they stay readable, and a logo with only
+  black, white or gray keeps teal.
+- **End card:** the last frame is held, blurred and dimmed, and the full logo fades in,
+  sharp and centered. This adds `--end-seconds` to the video's length (audio is silent).
+
+- **A different last picture:** `--end-image` ends on that picture instead of the logo,
+  for example a card with your contact details. It works with or without `--logo`. The whole
+  picture is shown, never cropped; if its border is a single color, that color fills the rest
+  of the frame, otherwise it sits over the blurred last frame.
+  `--logo-seconds` is another name for `--end-seconds`.
+
+```bash
+python autoedit.py RAW.mp4 --logo logo.png --end-image card.png --end-seconds 5
+python autoedit.py RAW.mp4 --end-image card.png               # no watermark
+```
+
+Supported formats are PNG, JPG, WEBP, BMP and TIFF (not SVG). A logo on a transparent or
+plain single-color background looks best. TikTok, Reels and Shorts overlay their own text near the bottom left, so check
+an upload preview to make sure the watermark isn't covered.
 
 ## How It Works
 
@@ -66,7 +120,7 @@ python autoedit.py RAW.mp4 --no-captions            # force captions off
 3. **Transcribe the cut clip** — `faster-whisper` (CPU, `base` model, int8) runs word-level
    transcription on the *already-cut* audio so caption timing lines up post-cut.
 4. **Karaoke captions** — word timestamps are grouped and written to a `.ass` subtitle
-   file with the current word highlighted gold.
+   file with the current word highlighted teal (or your logo's color).
 5. **Reframe + burn** — blurred-background 9:16 scale/crop (short mode) or pass-through
    aspect (longform/clean), captions burned in via the `ass` filter, final `libx264` encode.
 

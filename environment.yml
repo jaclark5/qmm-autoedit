@@ -1,0 +1,15 @@
+# Create:  mamba env create -f environment.yml
+# Update:  mamba env update -n qmm-autoedit -f environment.yml
+# Use:     mamba activate qmm-autoedit
+name: qmm-autoedit
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  # Provides ffmpeg + ffprobe. Captions need a build with libass (the `ass` filter).
+  - ffmpeg
+  - libass
+  - pip
+  - pip:
+      # Optional for the tool, but required for captions and --clip scoring.
+      - faster-whisper

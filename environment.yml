@@ -13,3 +13,5 @@ dependencies:
   - pip:
       # Optional for the tool, but required for captions and --clip scoring.
       - faster-whisper
+      # PyAV 19 dropped an argument that faster-whisper 1.2.1 still passes.
+      - av<19

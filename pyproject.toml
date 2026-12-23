@@ -15,7 +15,8 @@ authors = [{ name = "Quantum Melanin Media" }]
 dependencies = []
 
 [project.optional-dependencies]
-captions = ["faster-whisper"]
+# PyAV 19 dropped an argument that faster-whisper 1.2.1 still passes.
+captions = ["faster-whisper", "av<19"]
 
 [tool.setuptools]
 py-modules = ["autoedit"]

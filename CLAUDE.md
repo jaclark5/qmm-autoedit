@@ -10,27 +10,27 @@ burns word-by-word karaoke captions, and (for Shorts) reframes to a blurred-back
 ## Quick Start
 
 ```bash
-./setup.sh                                   # check ffmpeg, install optional captions dep
-python autoedit.py RAW.mp4                   # default: short mode (9:16 + captions)
+pip install ".[captions]"                     # needs ffmpeg/ffprobe already on PATH
+python -m autoedit RAW.mp4                   # default: short mode (9:16 + captions)
 ```
 
 ## Commands
 
 ```bash
 # Core usage
-python autoedit.py RAW.mp4                          # short (9:16, dead-air cut, captions)
-python autoedit.py RAW.mp4 --mode longform          # keep source aspect + full length, tighten + caption
-python autoedit.py RAW.mp4 --mode clean             # dead-air cut only, no captions (fastest)
-python autoedit.py RAW.mp4 --mode short --clip 60   # auto-pick best 60s window, then Short (Opus-Clip style)
-python autoedit.py RAW.mp4 --out my_edit.mp4        # custom output path
-python autoedit.py RAW.mp4 --no-captions            # force captions off in any mode
-python autoedit.py RAW.mp4 --captions               # force captions on (requires faster-whisper)
+python -m autoedit RAW.mp4                          # short (9:16, dead-air cut, captions)
+python -m autoedit RAW.mp4 --mode longform          # keep source aspect + full length, tighten + caption
+python -m autoedit RAW.mp4 --mode clean             # dead-air cut only, no captions (fastest)
+python -m autoedit RAW.mp4 --mode short --clip 60   # auto-pick best 60s window, then Short (Opus-Clip style)
+python -m autoedit RAW.mp4 --out my_edit.mp4        # custom output path
+python -m autoedit RAW.mp4 --no-captions            # force captions off in any mode
+python -m autoedit RAW.mp4 --captions               # force captions on (requires faster-whisper)
 
 # No test suite, linter, or build step exists — this is a single dependency-free script.
 ```
 
-There is no package manager, build step, or test runner in this repo — `autoedit.py`
-is the entire project. Verify any command change against the `argparse` block at the
+There is no build step or test runner in this repo — `autoedit.py` is the entire tool,
+and `pyproject.toml` only packages it (after `pip install .`, run it from any folder with `python -m autoedit`). Verify any command change against the `argparse` block at the
 bottom of `autoedit.py` before documenting it elsewhere.
 
 ## Architecture

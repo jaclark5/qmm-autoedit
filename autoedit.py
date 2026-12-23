@@ -15,14 +15,14 @@ Modes:
   clean     keep aspect, dead-air cut only, no captions (fastest tighten)
 
 Usage:
-  python autoedit.py RAW.mp4                          # short (default)
-  python autoedit.py RAW.mp4 --mode longform          # polish a whole long video
-  python autoedit.py RAW.mp4 --mode short --clip 60    # best 60s -> Short
-  python autoedit.py RAW.mp4 --mode clean              # just remove dead air
-  python autoedit.py RAW.mp4 --out my_edit.mp4
-  python autoedit.py RAW.mp4 --logo logo.png            # corner watermark + end card
-  python autoedit.py RAW.mp4 --end-image card.png        # end on a different picture
-  python autoedit.py RAW.mp4 --color "#FF5FA8"          # caption highlight color
+  python -m autoedit RAW.mp4                          # short (default)
+  python -m autoedit RAW.mp4 --mode longform          # polish a whole long video
+  python -m autoedit RAW.mp4 --mode short --clip 60    # best 60s -> Short
+  python -m autoedit RAW.mp4 --mode clean              # just remove dead air
+  python -m autoedit RAW.mp4 --out my_edit.mp4
+  python -m autoedit RAW.mp4 --logo logo.png            # corner watermark + end card
+  python -m autoedit RAW.mp4 --end-image card.png        # end on a different picture
+  python -m autoedit RAW.mp4 --color "#FF5FA8"          # caption highlight color
 """
 from __future__ import annotations
 
@@ -549,21 +549,27 @@ def autoedit(src: str, out: str, mode_name: str, clip: float | None,
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="QMM AutoEdit — free auto-editor")
-    ap.add_argument("src")
-    ap.add_argument("--mode", choices=list(MODES), default="short")
-    ap.add_argument("--out", default=None)
-    ap.add_argument("--clip", type=float, default=None,
-                    help="short mode: auto-pick best N-second window first (Opus-Clip)")
+    ap.add_argument("src", help="video file to edit")
+    ap.add_argument("--mode", choices=list(MODES), default="short",
+                    help="short: 9:16 with captions (default); longform: keep aspect, "
+                         "trim long pauses, caption; clean: trim long pauses only")
+    ap.add_argument("--out", default=None, metavar="FILE",
+                    help="output path (default: next to the source, e.g. "
+                         "RAW_QMM_short.mp4)")
+    ap.add_argument("--clip", type=float, default=None, metavar="N",
+                    help="first keep only the loudest N-second window")
     cap = ap.add_mutually_exclusive_group()
-    cap.add_argument("--captions", dest="captions", action="store_true", default=None)
-    cap.add_argument("--no-captions", dest="captions", action="store_false")
+    cap.add_argument("--captions", dest="captions", action="store_true", default=None,
+                     help="burn captions, e.g. in clean mode (needs faster-whisper)")
+    cap.add_argument("--no-captions", dest="captions", action="store_false",
+                     help="do not burn captions")
     ap.add_argument("--logo", default=None, metavar="IMAGE",
-                    help="business logo: soft-edged bottom-left watermark + end card")
+                    help="logo image: bottom-left watermark + end card")
     ap.add_argument("--end-image", default=None, metavar="IMAGE",
                     help="picture to show on the end card instead of the logo")
     ap.add_argument("--end-seconds", "--logo-seconds", dest="logo_seconds",
-                    type=float, default=LOGO_END_SECONDS,
-                    help="end-card length in seconds (0 = no end card)")
+                    type=float, default=LOGO_END_SECONDS, metavar="SECONDS",
+                    help="end-card length (default: 3, 0 = no end card)")
     ap.add_argument("--color", type=parse_color, default=None,
                     help="highlighted caption word: name or hex like '#14B8A6' "
                          "(default: logo color, else teal)")

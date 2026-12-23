@@ -13,7 +13,7 @@ A clear, concise description of what went wrong.
 ## Command you ran
 
 ```bash
-python autoedit.py ...
+python -m autoedit ...
 ```
 
 ## Steps to reproduce

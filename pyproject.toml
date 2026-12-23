@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qmm-autoedit"
+version = "1.0.0"
+description = "Free, CPU-only auto-editor: dead-air cut, karaoke captions, 9:16 reframe"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Quantum Melanin Media" }]
+# No required Python packages. ffmpeg and ffprobe must be on PATH; pip cannot install them.
+dependencies = []
+
+[project.optional-dependencies]
+captions = ["faster-whisper"]
+
+[tool.setuptools]
+py-modules = ["autoedit"]

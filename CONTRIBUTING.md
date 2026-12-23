@@ -7,15 +7,17 @@ project by design — please keep contributions in that spirit.
 
 ```bash
 git clone https://github.com/respectfulnrespected59-source/qmm-autoedit.git
-cd autoedit
-./setup.sh
+cd qmm-autoedit
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[captions]"       # editable: code changes apply without reinstalling
 ```
 
-That installs the optional `faster-whisper` dependency and confirms `ffmpeg`/`ffprobe`
-are on your `PATH`. There is no build step — `autoedit.py` runs directly:
+That installs the optional `faster-whisper` dependency. You also need `ffmpeg`/`ffprobe`
+on your `PATH`; pip does not install them. There is no build step — `autoedit.py` runs directly:
 
 ```bash
-python autoedit.py RAW.mp4
+python -m autoedit RAW.mp4
 ```
 
 ## Project Philosophy

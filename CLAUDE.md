@@ -23,6 +23,8 @@ python -m autoedit RAW.mp4 --mode longform          # keep source aspect + full 
 python -m autoedit RAW.mp4 --mode clean             # dead-air cut only, no captions (fastest)
 python -m autoedit RAW.mp4 --mode short --clip 60   # auto-pick best 60s window, then Short (Opus-Clip style)
 python -m autoedit RAW.mp4 --out my_edit.mp4        # custom output path
+python -m autoedit RAW.mp4 --format hevc            # mp4 | mov | hevc (default: like the source, else mp4)
+python -m autoedit RAW.mp4 --pause 0.5              # cut pauses this long or longer, in any mode
 python -m autoedit RAW.mp4 --no-captions            # force captions off in any mode
 python -m autoedit RAW.mp4 --captions               # force captions on (requires faster-whisper)
 
@@ -36,9 +38,11 @@ bottom of `autoedit.py` before documenting it elsewhere.
 ## Architecture
 
 ```
-autoedit.py   <- the whole project (one file, ~320 lines)
+autoedit.py   <- the editor and its command line (one file)
 LICENSE       <- MIT
 .env.example  <- documents the one optional env var (AUTOEDIT_FONT)
+desktop_app/  <- tkinter GUI around autoedit() + PyInstaller recipe (Windows, macOS, Linux)
+.github/workflows/desktop-app.yml  <- manual run: builds and tests the GUI, publishes a release
 ```
 
 Pipeline inside `autoedit.py`, run in order by `autoedit()`:

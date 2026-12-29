@@ -1,0 +1,157 @@
+# Builds the self-contained app for Windows, macOS and Linux, tries each one on
+# a spoken test clip, then publishes all three as a new release.
+# Run it by hand: Actions > Desktop apps > Run workflow.
+name: Desktop apps
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            app: dist/AutoEdit.exe
+            asset: AutoEdit-Windows.exe
+          - name: macOS
+            os: macos-15              # Apple silicon; onnxruntime has no Intel Mac build
+            app: dist/AutoEdit.app/Contents/MacOS/AutoEdit
+            asset: AutoEdit-macOS.zip
+          - name: Linux
+            os: ubuntu-24.04          # the app needs a system at least as new as this
+            app: dist/AutoEdit
+            asset: AutoEdit-Linux.tar.gz
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      MODEL_REVISION: ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66
+      FFMPEG_DIR: build/ffmpeg
+      MODEL_DIR: build/model
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install -r desktop_app/requirements.txt
+      - name: Get system packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tk xvfb
+      - name: Get FFmpeg
+        run: |
+          mkdir -p build/ffmpeg
+          get() {   # URL SHA256
+            curl -fsSL --retry 5 --retry-all-errors -o build/ffmpeg.zip "$1"
+            echo "$2  build/ffmpeg.zip" | shasum -a 256 -c -
+            unzip -qoj build/ffmpeg.zip "${3:-*}" -d build/ffmpeg
+          }
+          mac=https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1
+          linux=https://ffmpeg.martin-riedl.de/download/linux/amd64/1795205506_9.1
+          case "$RUNNER_OS" in
+            Windows)
+              get https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip \
+                b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd '*/bin/*.exe' ;;
+            macOS)
+              get $mac/ffmpeg.zip 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1
+              get $mac/ffprobe.zip 6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd ;;
+            Linux)
+              get $linux/ffmpeg.zip 707d4fa675932cc310e39e1506ac9224049786119689e345fed1c453a8a0896e
+              get $linux/ffprobe.zip 5e4c53c9c86d6371027efa83d62c2cea00e02ded0234d8cc952d06c9259e4b33 ;;
+          esac
+          chmod +x build/ffmpeg/*
+      - name: Get the caption model
+        run: |
+          python -c "import os; from huggingface_hub import snapshot_download as d; d('Systran/faster-whisper-base', revision=os.environ['MODEL_REVISION'], local_dir=os.environ['MODEL_DIR'])"
+      - name: Build
+        run: pyinstaller --noconfirm --distpath dist --workpath build/work desktop_app/build.spec
+      - name: Try the app on a spoken clip
+        timeout-minutes: 25
+        env:
+          APP: ${{ matrix.app }}
+          HF_HUB_OFFLINE: "1"
+        run: |
+          t="build/try me"; mkdir -p "$t"
+          # a public-domain speech, played twice with 3 silent seconds in between
+          curl -fsSL --retry 5 -o "$t/speech.flac" https://raw.githubusercontent.com/SYSTRAN/faster-whisper/v1.2.1/tests/data/jfk.flac
+          ff() { build/ffmpeg/ffmpeg -y -v error "$@"; }
+          ff -f lavfi -i testsrc=s=1280x720:r=30 -i "$t/speech.flac" -i "$t/speech.flac" \
+            -filter_complex "[1:a]apad=pad_dur=3[a];[a][2:a]concat=n=2:v=0:a=1[s]" \
+            -map 0:v -map "[s]" -shortest -pix_fmt yuv420p "$t/in.mp4"
+          ff -f lavfi -i color=orange:s=400x200 -frames:v 1 "$t/logo.png"
+          ff -f lavfi -i color=navy:s=1080x1920 -frames:v 1 "$t/end.png"
+          screen=(); if [ "$RUNNER_OS" = Linux ]; then screen=(xvfb-run -a); fi
+          if [ "$RUNNER_OS" != Windows ]; then
+            # captioning starts a helper copy like this; it must quit, not open a window
+            ${screen[@]+"${screen[@]}"} "$APP" -B -S -I -c 'from multiprocessing.resource_tracker import main;main(0)' </dev/null &
+            helper=$!; sleep 15
+            if kill $helper 2>/dev/null; then echo "the helper copy opened a window"; exit 1; fi
+          fi
+          check() {   # MODE FORMAT OUT CODEC WIDTH
+            code=0
+            ${screen[@]+"${screen[@]}"} "$APP" --check "$t/in.mp4" "$t/$3" "$t/log.txt" \
+              "$t/logo.png" "$t/end.png" "#FF5FA8" $1 $2 || code=$?
+            cat "$t/log.txt"
+            [ $code = 0 ] || { echo "the app failed"; exit 1; }
+            grep -q "words burned" "$t/log.txt" || { echo "no captions were made"; exit 1; }
+            made=$(build/ffmpeg/ffprobe -v error -select_streams v -show_entries stream=codec_name,width -of csv=p=0 "$t/$3" | tr -d '\r')
+            [ "$made" = "$4,$5" ] || { echo "expected $4,$5 but got $made"; exit 1; }
+          }
+          check short mp4 out.mp4 h264 1080
+          check longform mov out.mov h264 1280
+          check short hevc out-hevc.mp4 hevc 1080
+      - name: Package
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          case "$RUNNER_OS" in
+            Windows) mv dist/AutoEdit.exe "$ASSET" ;;
+            macOS) ditto -c -k --keepParent dist/AutoEdit.app "$ASSET" ;;
+            Linux) tar -czf "$ASSET" -C dist AutoEdit ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.name }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-result-${{ matrix.name }}
+          path: build/try me/out*
+
+  release:
+    needs: build                      # all three have to work first
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: app-build-${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: app-*
+          path: apps
+          merge-multiple: true
+      - name: Publish the release
+        run: |
+          cat > notes.md <<END
+          Download the file for your computer, then follow the [README](https://github.com/$GH_REPO#download-the-app).
+
+          - **Windows** 10 or 11 (64-bit): \`AutoEdit-Windows.exe\`
+          - **macOS** 14 or later, Apple silicon: \`AutoEdit-macOS.zip\`
+          - **Linux**, 64-bit Intel/AMD, Ubuntu 24.04 or similar and newer: \`AutoEdit-Linux.tar.gz\`
+
+          Includes [FFmpeg](https://ffmpeg.org) 9.1 with x264 and x265, licensed under the [GPL](https://www.gnu.org/licenses/gpl-3.0.html). Source: <https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz>
+          END
+          # re-running the same run replaces its files instead of failing
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" apps/* --clobber
+          else
+            gh release create "$TAG" apps/* --target "$GITHUB_SHA" --title "AutoEdit app, build $GITHUB_RUN_NUMBER" --notes-file notes.md
+          fi

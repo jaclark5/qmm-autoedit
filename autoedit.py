@@ -23,6 +23,7 @@ Usage:
   python -m autoedit RAW.mp4 --logo logo.png            # corner watermark + end card
   python -m autoedit RAW.mp4 --end-image card.png        # end on a different picture
   python -m autoedit RAW.mp4 --color "#FF5FA8"          # caption highlight color
+  python -m autoedit RAW.mp4 --format mov              # mp4, mov or hevc (default: like RAW)
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from typing import Callable, Optional
 
 # --- tunables -------------------------------------------------------------
 SILENCE_DB = -30.0          # below this = "silence" (dBFS)
@@ -48,6 +50,7 @@ FONT_NAME = os.environ.get("AUTOEDIT_FONT", "Impact")  # any installed font; lib
 TEAL = "&H00A6B814"         # ASS = &HAABBGGRR ; default highlight
 WHITE = "&H00F0F0F0"
 BLACK_BG = "&H80000000"
+MIN_CONTRAST = 7.0          # automatic caption color vs the dark caption outline (WCAG AAA)
 WHISPER_MODEL = "base"      # tiny|base|small — base is the sweet spot on CPU/7GB
 COLOR_NAMES = {             # --color also takes any hex value
     "teal": "14B8A6", "gold": "F0BE46", "red": "FF4545", "orange": "FF8C1A",
@@ -63,10 +66,45 @@ LOGO_END_W, LOGO_END_H = 0.80, 0.50   # end-card logo fits within this box
 LOGO_END_SECONDS = 3.0      # default end-card length (s)
 LOGO_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
 
+H264 = ["-c:v", "libx264", "-preset", "medium", "-crf", "20"]
+FORMATS = {                 # --format -> file ending, video encoder settings
+    "mp4":  (".mp4", H264),
+    "mov":  (".mov", H264),
+    # hvc1 is the tag Apple players need; "fast" keeps CPU encoding bearable
+    "hevc": (".mp4", ["-c:v", "libx265", "-preset", "fast", "-crf", "24",
+                      "-tag:v", "hvc1", "-x265-params", "log-level=error"]),
+}
+
+
+def format_like(src: str) -> str:
+    """The format matching the source's file type, or mp4 if there is none."""
+    return "mov" if src.lower().endswith(".mov") else "mp4"
+
 
 # --- ffmpeg helpers -------------------------------------------------------
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=True, capture_output=True, text=True, **kw)
+
+
+Report = Optional[Callable[[float], None]]   # gets 0.0-1.0 as a step advances
+
+
+def run_ffmpeg(args: list[str], seconds: float, report: Report = None) -> str:
+    """Run ffmpeg, reporting how much of `seconds` of output is done. Returns its log."""
+    cmd = ["ffmpeg", "-nostats", "-progress", "pipe:1", *args]
+    done = 0.0
+    with tempfile.TemporaryFile() as log:         # a file, so a long log cannot block ffmpeg
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True) as proc:
+            for line in proc.stdout:
+                key, _, value = line.strip().partition("=")
+                if report and seconds > 0 and key == "out_time_us" and value.isdigit():
+                    done = max(done, min(int(value) / 1e6 / seconds, 1.0))   # never backwards
+                    report(done)
+        log.seek(0)
+        text = log.read().decode("utf-8", "replace")
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, stderr=text)
+    return text
 
 
 def probe_duration(path: str) -> float:
@@ -103,14 +141,15 @@ class Segment:
         return self.end - self.start
 
 
-def detect_silences(path: str, min_silence: float) -> list[Segment]:
+def detect_silences(path: str, min_silence: float, total: float = 0.0,
+                    report: Report = None) -> list[Segment]:
     """Parse ffmpeg silencedetect -> list of silent Segments."""
-    proc = subprocess.run(
-        ["ffmpeg", "-i", path, "-af",
+    log = run_ffmpeg(
+        ["-i", path, "-af",
          f"silencedetect=noise={SILENCE_DB}dB:d={min_silence}", "-f", "null", "-"],
-        capture_output=True, text=True)
+        total, report)
     silences, start = [], None
-    for line in proc.stderr.splitlines():
+    for line in log.splitlines():
         if "silence_start:" in line:
             start = float(line.split("silence_start:")[1].strip())
         elif "silence_end:" in line and start is not None:
@@ -166,6 +205,13 @@ def _luma(r: float, g: float, b: float) -> float:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def _contrast(r: float, g: float, b: float) -> float:
+    """WCAG contrast ratio between a color and the dark caption outline (#101010)."""
+    def linear(c: float) -> float:
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return (_luma(linear(r), linear(g), linear(b)) + 0.05) / (linear(16 / 255) + 0.05)
+
+
 def logo_color(path: str) -> str | None:
     """The logo's most prominent real color as an ASS color, or None if it has
     none (black/white/gray). Dark colors are lightened to stay readable."""
@@ -188,12 +234,12 @@ def logo_color(path: str) -> str | None:
     if len(best) < 0.005 * len(raw) / 4:           # just a stray speck
         return None
     r, g, b = (sum(c) / len(best) for c in zip(*best))
-    # brighten first (keeps hue and saturation), then blend if still too dark
-    peak = max(r, g, b)
-    lift = max(1.0, min(1 / peak, 0.40 / _luma(r, g, b)))
-    r, g, b = r * lift, g * lift, b * lift
-    while _luma(r, g, b) < 0.399:                  # blend toward white
-        r, g, b = (c + (1 - c) * 0.1 for c in (r, g, b))
+    # brighten first (keeps hue and saturation), then blend toward white if needed
+    while _contrast(r, g, b) < MIN_CONTRAST and max(r, g, b) < 1:
+        lift = min(1.03, 1 / max(r, g, b))
+        r, g, b = r * lift, g * lift, b * lift
+    while _contrast(r, g, b) < MIN_CONTRAST:
+        r, g, b = (c + (1 - c) * 0.03 for c in (r, g, b))
     return f"&H00{round(b * 255):02X}{round(g * 255):02X}{round(r * 255):02X}"
 
 
@@ -216,7 +262,7 @@ class Word:
     text: str
 
 
-def transcribe(path: str) -> list[Word]:
+def transcribe(path: str, report: Report = None) -> list[Word]:
     try:
         from faster_whisper import WhisperModel
     except ImportError:
@@ -224,13 +270,15 @@ def transcribe(path: str) -> list[Word]:
         return []
     print(f"  [captions] transcribing with whisper '{WHISPER_MODEL}' (CPU)...")
     model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
-    segments, _ = model.transcribe(path, word_timestamps=True, vad_filter=True)
+    segments, info = model.transcribe(path, word_timestamps=True, vad_filter=True)
     words: list[Word] = []
     for seg in segments:
         for w in (seg.words or []):
             txt = w.word.strip()
             if txt:
                 words.append(Word(w.start, w.end, txt))
+        if report and info.duration:
+            report(min(seg.end / info.duration, 1.0))
     return words
 
 
@@ -276,14 +324,14 @@ def _select_expr(keeps: list[Segment]) -> str:
     return "+".join(f"between(t,{s.start:.3f},{s.end:.3f})" for s in keeps)
 
 
-def render_cut(src: str, keeps: list[Segment], out: str) -> None:
+def render_cut(src: str, keeps: list[Segment], out: str, report: Report = None) -> None:
     """Concatenate the kept segments back into one continuous clip."""
     expr = _select_expr(keeps)
-    run(["ffmpeg", "-y", "-loglevel", "error", "-i", src,
-         "-vf", f"select='{expr}',setpts=N/FRAME_RATE/TB",
-         "-af", f"aselect='{expr}',asetpts=N/SR/TB",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-         "-pix_fmt", "yuv420p", out])
+    run_ffmpeg(["-y", "-loglevel", "error", "-i", src,
+                "-vf", f"select='{expr}',setpts=N/FRAME_RATE/TB",
+                "-af", f"aselect='{expr}',asetpts=N/SR/TB",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-pix_fmt", "yuv420p", out], sum(k.dur for k in keeps), report)
 
 
 def _fit(box_w: float, box_h: float) -> str:
@@ -382,7 +430,8 @@ def soft_badge(logo: str, out: str) -> None:
 
 def render_final(cut: str, out: str, reframe: bool, ass: str | None,
                  logo: str | None = None, logo_seconds: float = 0.0,
-                 end_image: str | None = None) -> None:
+                 end_image: str | None = None, report: Report = None,
+                 fmt: str = "mp4") -> None:
     """Reframe to 9:16 blurred-bg (or keep aspect), burn captions, add logo
     watermark and end card."""
     if reframe:
@@ -401,9 +450,9 @@ def render_final(cut: str, out: str, reframe: bool, ass: str | None,
     inputs = ["-i", cut]
     audio = has_audio(cut)
     audio_map, limit = "0:a", []
+    dur = length = probe_duration(cut)
     if logo or end_image:
         fw, fh = (W, H) if reframe else frame_size(cut)
-        dur = probe_duration(cut)
         end_card = logo_seconds > 0
         total = dur + logo_seconds
         after = f"enable='gte(t,{dur:.3f})'"
@@ -445,17 +494,17 @@ def render_final(cut: str, out: str, reframe: bool, ass: str | None,
             chain.append(f"{last}[full]overlay=(W-w)/2:(H-h)/2:{after}[carded]")
             last = "[carded]"
             limit = ["-t", f"{total:.3f}"]
+            length = total
             if audio:
                 chain.append(f"[0:a]apad=pad_dur={logo_seconds}[a]")
                 audio_map = "[a]"
 
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", *inputs,
+    cmd = ["-y", "-loglevel", "error", *inputs,
            "-filter_complex", ";".join(chain), "-map", last]
     if audio:
         cmd += ["-map", audio_map, "-c:a", "aac", "-b:a", "192k"]
-    cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "20",
-            "-pix_fmt", "yuv420p", *limit, out]
-    run(cmd)
+    cmd += [*FORMATS[fmt][1], "-pix_fmt", "yuv420p", *limit, out]
+    run_ffmpeg(cmd, length, report)
 
 
 # --- modes ----------------------------------------------------------------
@@ -478,7 +527,18 @@ MODES = {
 def autoedit(src: str, out: str, mode_name: str, clip: float | None,
              captions_override: bool | None, logo: str | None = None,
              logo_seconds: float = LOGO_END_SECONDS,
-             color: str | None = None, end_image: str | None = None) -> None:
+             color: str | None = None, end_image: str | None = None,
+             progress: Callable[[str, float], None] | None = None,
+             fmt: str = "mp4", pause: float | None = None) -> None:
+    """Edit src into out. progress(stage, 0.0-1.0) is called along the way; the
+    stages are "pauses", "cut", "captions" and "finish". pause overrides the mode's
+    shortest gap to cut (seconds)."""
+    def step(stage: str) -> Report:
+        if not progress:
+            return None
+        progress(stage, 0.0)
+        return lambda done: progress(stage, done)
+
     if not os.path.exists(src):
         sys.exit(f"ERROR: not found: {src}")
     for label, image in (("logo", logo), ("end image", end_image)):
@@ -490,7 +550,12 @@ def autoedit(src: str, out: str, mode_name: str, clip: float | None,
             sys.exit(f"ERROR: {label} must be one of {', '.join(LOGO_EXTS)}: {image}")
     if end_image and logo_seconds <= 0:
         sys.exit("ERROR: --end-image needs an end card longer than 0 seconds")
+    if pause is not None and not 0 < pause < math.inf:
+        sys.exit("ERROR: the pause length must be more than 0 seconds")
     mode = MODES[mode_name]
+    min_silence, keep_pad = mode.min_silence, mode.keep_pad
+    if pause is not None:       # same cuts in every mode; short gaps get less padding
+        min_silence, keep_pad = pause, min(KEEP_PAD, pause / 4)
     want_captions = mode.captions if captions_override is None else captions_override
     audio = has_audio(src)
     total = probe_duration(src)
@@ -512,13 +577,13 @@ def autoedit(src: str, out: str, mode_name: str, clip: float | None,
 
     # 2) dead-air cut
     if audio:
-        sils = detect_silences(stage, mode.min_silence)
-        keeps = keep_segments(sils, total, mode.keep_pad)
+        sils = detect_silences(stage, min_silence, total, step("pauses"))
+        keeps = keep_segments(sils, total, keep_pad)
         cut_dur = sum(k.dur for k in keeps)
         tighter = 100 * (1 - cut_dur / total) if total else 0
         print(f"  [cut] {len(sils)} dead gaps removed -> {cut_dur:.1f}s ({tighter:.0f}% tighter)")
         cut = os.path.join(work, "cut.mp4")
-        render_cut(stage, keeps, cut)
+        render_cut(stage, keeps, cut, step("cut"))
     else:
         print("  [cut] no audio -> keeping full footage (silence-cut skipped)")
         cut = stage
@@ -526,7 +591,7 @@ def autoedit(src: str, out: str, mode_name: str, clip: float | None,
     # 3) captions on the cut clip (timing already correct post-cut)
     ass = None
     if want_captions and audio:
-        words = transcribe(cut)
+        words = transcribe(cut, step("captions"))
         if words:
             play_w, play_h = (W, H) if mode.reframe else frame_size(cut)
             ass = os.path.join(work, "caps.ass")
@@ -543,7 +608,8 @@ def autoedit(src: str, out: str, mode_name: str, clip: float | None,
             print(f"  [captions] {len(words)} words burned")
 
     # 4) reframe + burn
-    render_final(cut, out, mode.reframe, ass, logo, logo_seconds, end_image)
+    render_final(cut, out, mode.reframe, ass, logo, logo_seconds, end_image,
+                 step("finish"), fmt)
     print(f"BUILT  {out}  ({probe_duration(out):.1f}s)  <- upload-ready")
 
 
@@ -556,6 +622,12 @@ def main() -> None:
     ap.add_argument("--out", default=None, metavar="FILE",
                     help="output path (default: next to the source, e.g. "
                          "RAW_QMM_short.mp4)")
+    ap.add_argument("--format", choices=list(FORMATS), default=None,
+                    help="mp4: plays anywhere; mov: for Apple and pro editors; hevc: smaller "
+                         "mp4, slower to make (default: same type as the source, else mp4)")
+    ap.add_argument("--pause", type=float, default=None, metavar="SECONDS",
+                    help="cut pauses at least this long (default: 0.45 in short mode, "
+                         "0.9 in longform and clean)")
     ap.add_argument("--clip", type=float, default=None, metavar="N",
                     help="first keep only the loudest N-second window")
     cap = ap.add_mutually_exclusive_group()
@@ -575,9 +647,10 @@ def main() -> None:
                          "(default: logo color, else teal)")
     a = ap.parse_args()
     suffix = {"short": "_QMM_short", "longform": "_QMM_edit", "clean": "_QMM_clean"}[a.mode]
-    out = a.out or os.path.splitext(a.src)[0] + suffix + ".mp4"
+    fmt = a.format or format_like(a.src)
+    out = a.out or os.path.splitext(a.src)[0] + suffix + FORMATS[fmt][0]
     autoedit(a.src, out, a.mode, a.clip, a.captions, a.logo, a.logo_seconds, a.color,
-             a.end_image)
+             a.end_image, fmt=fmt, pause=a.pause)
 
 
 if __name__ == "__main__":

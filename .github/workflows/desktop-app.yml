@@ -8,6 +8,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false             # let every system finish, so one run shows all problems
       matrix:
         include:
           - name: Windows
@@ -45,9 +46,11 @@ jobs:
       - name: Get FFmpeg
         run: |
           mkdir -p build/ffmpeg
+          # Windows' Git Bash has sha256sum but no shasum; macOS always has shasum
+          if command -v shasum >/dev/null; then sha=(shasum -a 256); else sha=(sha256sum); fi
           get() {   # URL SHA256
             curl -fsSL --retry 5 --retry-all-errors -o build/ffmpeg.zip "$1"
-            echo "$2  build/ffmpeg.zip" | shasum -a 256 -c -
+            echo "$2  build/ffmpeg.zip" | "${sha[@]}" -c -
             unzip -qoj build/ffmpeg.zip "${3:-*}" -d build/ffmpeg
           }
           mac=https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1

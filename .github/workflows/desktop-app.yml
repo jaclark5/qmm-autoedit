@@ -48,17 +48,26 @@ jobs:
           mkdir -p build/ffmpeg
           # Windows' Git Bash has sha256sum but no shasum; macOS always has shasum
           if command -v shasum >/dev/null; then sha=(shasum -a 256); else sha=(sha256sum); fi
+          # Git Bash has no unzip either, so Python takes the two programs out of the zip
+          unpack='
+          import os, zipfile
+          with zipfile.ZipFile("build/ffmpeg.zip") as z:
+              for item in z.infolist():
+                  item.filename = os.path.basename(item.filename)
+                  if item.filename in ("ffmpeg", "ffprobe", "ffmpeg.exe", "ffprobe.exe"):
+                      z.extract(item, "build/ffmpeg")
+          '
           get() {   # URL SHA256
             curl -fsSL --retry 5 --retry-all-errors -o build/ffmpeg.zip "$1"
             echo "$2  build/ffmpeg.zip" | "${sha[@]}" -c -
-            unzip -qoj build/ffmpeg.zip "${3:-*}" -d build/ffmpeg
+            python -c "$unpack"
           }
           mac=https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1
           linux=https://ffmpeg.martin-riedl.de/download/linux/amd64/1795205506_9.1
           case "$RUNNER_OS" in
             Windows)
               get https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip \
-                b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd '*/bin/*.exe' ;;
+                b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd ;;
             macOS)
               get $mac/ffmpeg.zip 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1
               get $mac/ffprobe.zip 6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd ;;
